@@ -376,10 +376,11 @@ account stays listed for as long as it still holds money.
 
 ### Recent activity
 
-Every other list in the app is filtered to one kind of record: expenses in All transactions,
-receipts on the income screen, settlements under a person. That is the right way to answer
-"what did I spend on food" and the wrong way to answer "what did I just enter", which is
-what someone needs after typing a figure wrong.
+Most lists in the app are filtered to one kind of record — receipts on the income screen,
+settlements under a person — and All transactions is ordered by the date the money moved.
+Those are the right ways to answer "what did I spend on food" or "where did this month go"
+and the wrong way to answer "what did I just enter", which is what someone needs after
+typing a figure wrong.
 
 **More → Recent activity** shows the last ten money movements of every kind together —
 expenses, receipts, payments to and from people, transfers between accounts, and money set
@@ -432,6 +433,54 @@ A transfer and a goal contribution are shown without a sign, because neither cha
 total — one moves money between the user's own accounts, the other earmarks it. A card
 purchase is marked "On card", since it is recorded on the day it happens but takes no cash
 until the bill is paid.
+
+### All transactions
+
+**More → All transactions** is the app's passbook. It used to list expenses alone, so a
+salary never appeared there and nothing said which account paid. It now shows every
+movement in and out — opening balances, corrections, income, expenses, card purchases,
+payments to and from people, transfers between accounts, card bill payments and money set
+aside for goals — and each row says:
+
+- **which account it went through**: the account's name, "HDFC → Cash" for a transfer, the
+  card for a card purchase, or "No account";
+- **what was left afterwards**: that account's balance and the overall total once the row
+  is counted ("After: HDFC ₹1,75,460 · Total ₹2,09,860"). A transfer shows both accounts.
+
+Filters: one month or every month; an account (each account, closed ones with history
+included, **Cards**, and **No account**); money in or out; and a spending category.
+
+The summary reads like a passbook: opening balance + money in − money out = balance. Two
+things are kept out of the sum so it stays true. An account's starting balance counts with
+the opening figure, not as money in. And in a period that includes today, a record dated
+later is shown on its own as **upcoming**, with the balance after it, so "Balance now" never
+counts next week's rent. Balances are hidden while a category or in/out filter is set,
+because a filtered list no longer adds up to one.
+
+`LedgerCalculator` produces the rows and is the same derivation as `BalanceCalculator`,
+applied one record at a time: the total after a day's last row is that day's balance, and
+an account's figure after its last row is what the accounts screen shows. Nothing records
+the time of day, so within a day the order is fixed by kind — opening balances and
+corrections, money in, transfers, money out, then records that move no cash. A day's
+closing figures do not depend on that order.
+
+### Deleting history
+
+**Settings → Delete history** removes what was recorded in a span of days: the last 7 days,
+the last 15 days or the last month (each ending today and counting today as one of its
+days), or two custom dates. Before anything goes it lists what the span holds — "4
+expenses, 1 income receipt, 1 transfer between accounts…" — with the money in and out, offers
+a backup, and asks for DELETE to be typed.
+
+Each record goes through the repository that owns its event, as in Recent activity: a
+bill, EMI or yearly payment made in the span is undone, so it shows as unpaid again; a
+shared bill takes its split and the balances it created; a card bill payment puts what it
+took off the card back on. The whole span is one transaction, so a failure leaves every
+record as it was.
+
+What the user set up stays: accounts, bills, loans, cards, people and goals. So do balance
+corrections, because one of them usually holds the opening balance everything else is
+measured from, and deleting it would make every later balance wrong.
 
 ### Credit cards
 
@@ -636,9 +685,10 @@ reconciliation adjustment.
 
 ## Tests
 
-622 JVM unit tests, all passing, covering every calculator plus the voice parser,
+647 JVM unit tests, all passing, covering every calculator plus the voice parser,
 the bank SMS parser and the inbox import rules, the assistant, budgets, runway, prepayment,
-insights, card bill timing, unlinked records, the CSV reader and the reminder schedule:
+insights, card bill timing, unlinked records, the transactions passbook and its summary,
+the delete-history spans, the CSV reader and the reminder schedule:
 
 ```bash
 ./gradlew testDebugUnitTest
@@ -654,12 +704,14 @@ Two worked examples from the product brief are encoded as tests and reproduce ex
 the September cash flow (₹19,000 remaining) and the emergency fund shortfall
 (₹1,80,000 target, ₹70,000 saved, ₹1,10,000 to go).
 
-`app/src/androidTest` holds 27 instrumentation tests: database integrity (cascade deletes,
+`app/src/androidTest` holds 30 instrumentation tests: database integrity (cascade deletes,
 restrict constraints, restore ordering), per-period payment undo, payments that always come
 off the balance and cannot be recorded twice, settling an existing expense as a bill payment,
 backups written and restored through the real writer, reader and database (budgets, bills,
-ledger entries, tags already on the device, older files), and replaying real databases through
-every migration up to version 7. All 27 pass on an API 37 emulator:
+ledger entries, tags already on the device, older files), deleting a span of history (each
+record with its other half, nothing outside the span, setup and corrections kept), and
+replaying real databases through every migration up to version 7. All 30 pass on an API 37
+emulator:
 
 ```bash
 ./gradlew connectedDebugAndroidTest

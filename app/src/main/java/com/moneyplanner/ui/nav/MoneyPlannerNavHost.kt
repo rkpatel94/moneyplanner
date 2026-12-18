@@ -222,7 +222,17 @@ fun MoneyPlannerNavHost(navController: NavHostController = rememberNavController
                 TransactionsScreen(
                     onBack = { navController.popBackStackSafely() },
                     onAddExpense = { navController.navigate(Routes.ADD_EXPENSE) },
-                    onEditExpense = { id -> navController.navigate(Routes.editExpense(id)) }
+                    onEditExpense = { id -> navController.navigate(Routes.editExpense(id)) },
+                    onEditIncome = { id -> navController.navigate(Routes.editIncomeReceipt(id)) },
+                    onEditSettlement = { personId, settlementId ->
+                        navController.navigate(Routes.personDetailEditingSettlement(personId, settlementId))
+                    },
+                    onEditTransfer = { id -> navController.navigate(Routes.accountsEditingTransfer(id)) },
+                    onEditContribution = { goalId, contributionId ->
+                        navController.navigate(Routes.goalDetailEditingContribution(goalId, contributionId))
+                    },
+                    onOpenCard = { id -> navController.navigate(Routes.cardDetail(id)) },
+                    onOpenAccounts = { navController.navigate(Routes.accounts()) }
                 )
             }
 

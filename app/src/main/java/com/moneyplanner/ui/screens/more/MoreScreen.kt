@@ -85,7 +85,7 @@ fun MoreScreen(
                 MoreRow(
                     Icons.AutoMirrored.Filled.ReceiptLong,
                     "All transactions",
-                    "Every expense, month by month, by category",
+                    "Money in and out, by account, with the balance after each",
                     onOpenTransactions
                 )
                 MoreRow(

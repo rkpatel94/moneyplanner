@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.CheckCircle
@@ -43,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +60,9 @@ import com.moneyplanner.core.money.IndianFormat
 import com.moneyplanner.core.time.DateUtil
 import com.moneyplanner.ui.theme.MoneyTheme
 import com.moneyplanner.data.prefs.ThemeMode
+import com.moneyplanner.domain.calc.HistoryPreset
+import com.moneyplanner.domain.calc.HistoryRange
+import com.moneyplanner.domain.calc.HistoryRanges
 import com.moneyplanner.domain.model.Category
 import com.moneyplanner.domain.model.CategoryType
 import com.moneyplanner.ui.components.AmountField
@@ -68,6 +74,7 @@ import com.moneyplanner.ui.components.PrimaryActionButton
 import com.moneyplanner.ui.components.SectionCard
 import com.moneyplanner.ui.components.StatusPill
 import com.moneyplanner.ui.components.SwitchRow
+import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,6 +90,8 @@ fun SettingsScreen(
     val colors = MoneyTheme.colors
     val event by viewModel.events.collectAsStateWithLifecycle()
     val isResetting by viewModel.isResetting.collectAsStateWithLifecycle()
+    val historyPreview by viewModel.historyPreview.collectAsStateWithLifecycle()
+    val isErasingHistory by viewModel.isErasingHistory.collectAsStateWithLifecycle()
     val snackbarHost = remember { SnackbarHostState() }
     val context = LocalContext.current
 
@@ -523,6 +532,16 @@ fun SettingsScreen(
                 }
             }
 
+            state.today?.let { today ->
+                item {
+                    DeleteHistorySection(
+                        today = today,
+                        enabled = !isErasingHistory,
+                        onPreview = viewModel::previewHistory
+                    )
+                }
+            }
+
             item {
                 SectionCard(title = "Start again") {
                     Text(
@@ -602,6 +621,16 @@ fun SettingsScreen(
                 resetMode = null
             },
             onDismiss = { resetMode = null }
+        )
+    }
+
+    historyPreview?.let { preview ->
+        DeleteHistoryDialog(
+            preview = preview,
+            isWorking = isErasingHistory,
+            onBackup = viewModel::exportBackup,
+            onConfirm = viewModel::eraseHistory,
+            onDismiss = viewModel::dismissHistoryPreview
         )
     }
 
@@ -830,6 +859,178 @@ private fun PinSetupDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+/**
+ * Deleting what was recorded in a span of days: a week entered twice, or a trial run that
+ * should not count. The presets end today; custom dates can be any span.
+ */
+@Composable
+private fun DeleteHistorySection(
+    today: LocalDate,
+    enabled: Boolean,
+    onPreview: (HistoryRange) -> Unit
+) {
+    var preset by rememberSaveable { mutableStateOf(HistoryPreset.LAST_7_DAYS) }
+    var customFrom by rememberSaveable(today) { mutableStateOf(today.withDayOfMonth(1)) }
+    var customTo by rememberSaveable(today) { mutableStateOf(today) }
+    val range = HistoryRanges.rangeFor(preset, today, customFrom, customTo)
+
+    SectionCard(title = "Delete history") {
+        Text(
+            "Deletes what you recorded in the chosen dates: expenses, income, transfers, " +
+                "card bill payments, savings and money with people. Your accounts, bills, " +
+                "loans, cards, people and goals stay, and so do balance corrections.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(12.dp))
+        ChipSelector(
+            options = HistoryPreset.entries,
+            selected = preset,
+            onSelect = { preset = it },
+            optionLabel = { it.label }
+        )
+        if (preset == HistoryPreset.CUSTOM) {
+            Spacer(Modifier.height(8.dp))
+            DateField(
+                date = customFrom,
+                onDateChange = { customFrom = it },
+                label = "From",
+                enabled = enabled
+            )
+            Spacer(Modifier.height(8.dp))
+            DateField(
+                date = customTo,
+                onDateChange = { customTo = it },
+                label = "To",
+                enabled = enabled
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        if (range != null) {
+            Text(
+                "${DateUtil.formatDate(range.from)} to ${DateUtil.formatDate(range.to)}",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        } else {
+            Text(
+                "The end date is before the start date.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = { range?.let(onPreview) },
+            enabled = enabled && range != null,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.outlinedButtonColors(
+                contentColor = MaterialTheme.colorScheme.error
+            )
+        ) { Text("Delete records in these dates") }
+    }
+}
+
+/**
+ * What deleting a span takes, counted before anything goes.
+ *
+ * It cannot be undone, the same as a reset, so it asks for the word to be typed and offers
+ * a backup first. When the span holds nothing there is nothing to confirm, and it says so.
+ */
+@Composable
+private fun DeleteHistoryDialog(
+    preview: HistoryPreview,
+    isWorking: Boolean,
+    onBackup: () -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val counts = preview.counts
+    val span = "${DateUtil.formatDate(preview.range.from)} to ${DateUtil.formatDate(preview.range.to)}"
+
+    if (counts.isEmpty) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            shape = MaterialTheme.shapes.large,
+            title = { Text("Nothing to delete") },
+            text = {
+                Text(
+                    "Nothing was recorded from $span.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+        )
+        return
+    }
+
+    val phrase = "DELETE"
+    var typed by remember(preview) { mutableStateOf("") }
+    val recordWord = if (counts.total == 1) "record" else "records"
+
+    AlertDialog(
+        onDismissRequest = { if (!isWorking) onDismiss() },
+        shape = MaterialTheme.shapes.large,
+        title = { Text("Delete ${counts.total} $recordWord?") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("From $span:", style = MaterialTheme.typography.bodyMedium)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    counts.describe().forEach { line ->
+                        Text("\u2022 $line", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                if (counts.moneyIn.isPositive || counts.moneyOut.isPositive) {
+                    Text(
+                        "Money in ${IndianFormat.format(counts.moneyIn)}, money out " +
+                            "${IndianFormat.format(counts.moneyOut)}. Your balances will read " +
+                            "as if these had never been recorded.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    "Bills, EMIs and yearly expenses paid in these dates show as unpaid " +
+                        "again. This cannot be undone.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedButton(
+                    onClick = onBackup,
+                    enabled = !isWorking,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Save a backup first") }
+
+                Text("Type $phrase to confirm", style = MaterialTheme.typography.labelLarge)
+                LabelledTextField(
+                    value = typed,
+                    onValueChange = { typed = it },
+                    label = phrase,
+                    enabled = !isWorking,
+                    imeAction = ImeAction.Done
+                )
+            }
+        },
+        confirmButton = {
+            val canDelete = typed.trim().equals(phrase, ignoreCase = true) && !isWorking
+            TextButton(onClick = onConfirm, enabled = canDelete) {
+                // Dimmed until the word is typed: a disabled button in full red reads as
+                // one that is about to fire.
+                Text(
+                    if (isWorking) "Deleting\u2026" else "Delete ${counts.total} $recordWord",
+                    color = MaterialTheme.colorScheme.error.copy(alpha = if (canDelete) 1f else 0.38f)
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isWorking) { Text("Cancel") }
         }
     )
 }

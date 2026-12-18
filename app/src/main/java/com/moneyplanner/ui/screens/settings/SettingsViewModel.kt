@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.moneyplanner.core.money.Money
+import com.moneyplanner.core.time.DateUtil
 import com.moneyplanner.data.backup.AutoBackupManager
 import com.moneyplanner.data.backup.BackupManager
 import com.moneyplanner.data.backup.BackupPreview
@@ -18,6 +19,7 @@ import com.moneyplanner.data.prefs.SettingsStore
 import com.moneyplanner.data.prefs.ThemeMode
 import com.moneyplanner.data.repo.CategoryRemoval
 import com.moneyplanner.data.repo.CategoryRepository
+import com.moneyplanner.data.repo.HistoryEraser
 import com.moneyplanner.data.repo.ProfileRepository
 import com.moneyplanner.data.repo.ResetOutcome
 import com.moneyplanner.data.repo.ResetRepository
@@ -27,6 +29,8 @@ import com.moneyplanner.data.repo.TodayProvider
 import com.moneyplanner.domain.calc.BalanceCalculator
 import com.moneyplanner.domain.calc.BackupHealth
 import com.moneyplanner.domain.calc.BackupHealthCalculator
+import com.moneyplanner.domain.calc.HistoryCounts
+import com.moneyplanner.domain.calc.HistoryRange
 import com.moneyplanner.domain.model.Category
 import com.moneyplanner.domain.model.CategoryType
 import com.moneyplanner.domain.model.UserProfile
@@ -63,6 +67,7 @@ class SettingsViewModel @Inject constructor(
     private val autoBackupScheduler: AutoBackupScheduler,
     private val resetRepository: ResetRepository,
     private val ledgerRepair: com.moneyplanner.data.repo.LedgerRepair,
+    private val historyEraser: HistoryEraser,
     private val today: TodayProvider,
     snapshotRepository: SnapshotRepository,
     @DefaultDispatcher private val computation: CoroutineDispatcher
@@ -94,6 +99,7 @@ class SettingsViewModel @Inject constructor(
                 autoBackupFailedEpochDay = settings.autoBackupFailedEpochDay,
                 autoBackupFailureReason = settings.autoBackupFailureReason
             ),
+            today = snapshot.today,
             isLoading = false
         )
     }
@@ -109,6 +115,13 @@ class SettingsViewModel @Inject constructor(
 
     private val _isResetting = MutableStateFlow(false)
     val isResetting: StateFlow<Boolean> = _isResetting.asStateFlow()
+
+    private val _historyPreview = MutableStateFlow<HistoryPreview?>(null)
+    /** What deleting the chosen dates would remove, shown before anything is deleted. */
+    val historyPreview: StateFlow<HistoryPreview?> = _historyPreview.asStateFlow()
+
+    private val _isErasingHistory = MutableStateFlow(false)
+    val isErasingHistory: StateFlow<Boolean> = _isErasingHistory.asStateFlow()
 
     fun clearEvent() {
         _events.value = null
@@ -422,6 +435,49 @@ class SettingsViewModel @Inject constructor(
 
     fun shareableUri(file: File): Uri = backupManager.shareableUri(file)
 
+    // ---- Deleting history ---------------------------------------------------------
+
+    /** Counts what lies in [range], so the user sees what will go before it goes. */
+    fun previewHistory(range: HistoryRange) {
+        viewModelScope.launch {
+            _historyPreview.value = HistoryPreview(range, historyEraser.preview(range))
+        }
+    }
+
+    fun dismissHistoryPreview() {
+        if (!_isErasingHistory.value) _historyPreview.value = null
+    }
+
+    /**
+     * Deletes the previewed span. Held behind a flag so a second tap cannot start a second
+     * pass over records the first is still deleting.
+     */
+    fun eraseHistory() {
+        val preview = _historyPreview.value ?: return
+        if (_isErasingHistory.value) return
+        _isErasingHistory.value = true
+        viewModelScope.launch {
+            try {
+                val result = runCatching { historyEraser.erase(preview.range) }
+                _events.value = SettingsEvent.Message(
+                    result.fold(
+                        onSuccess = { counts ->
+                            if (counts.isEmpty) "Nothing was recorded in those dates."
+                            else "Deleted ${counts.total} records from " +
+                                "${DateUtil.formatDate(preview.range.from)} to " +
+                                "${DateUtil.formatDate(preview.range.to)}."
+                        },
+                        // One transaction: when it fails, nothing was deleted.
+                        onFailure = { "Nothing was deleted. The records could not be removed." }
+                    )
+                )
+            } finally {
+                _isErasingHistory.value = false
+                _historyPreview.value = null
+            }
+        }
+    }
+
     // ---- Starting again ---------------------------------------------------------
 
     /**
@@ -503,7 +559,15 @@ data class SettingsState(
     /** Readable name of the chosen backup folder, or null when none is set. */
     val backupFolderName: String? = null,
     val backupHealth: BackupHealth? = null,
+    /** The day the presets for deleting history count back from; null until loaded. */
+    val today: LocalDate? = null,
     val isLoading: Boolean = true
+)
+
+/** A span chosen for deleting, with what it holds. */
+data class HistoryPreview(
+    val range: HistoryRange,
+    val counts: HistoryCounts
 )
 
 /** A backup the user has chosen, read but not yet applied. */
