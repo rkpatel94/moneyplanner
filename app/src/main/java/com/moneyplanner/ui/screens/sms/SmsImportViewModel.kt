@@ -6,9 +6,12 @@ import com.moneyplanner.data.prefs.SettingsStore
 import com.moneyplanner.data.repo.CategoryRepository
 import com.moneyplanner.data.repo.CreditCardRepository
 import com.moneyplanner.data.repo.ExpenseRepository
+import com.moneyplanner.data.repo.FamilyRepository
 import com.moneyplanner.data.repo.IncomeRepository
+import com.moneyplanner.data.repo.PeopleRepository
 import com.moneyplanner.data.repo.ProfileRepository
 import com.moneyplanner.data.repo.TodayProvider
+import com.moneyplanner.data.repo.VehicleRepository
 import com.moneyplanner.data.sms.ImportedSmsIds
 import com.moneyplanner.data.sms.SmsCandidate
 import com.moneyplanner.data.sms.SmsInboxReader
@@ -17,11 +20,9 @@ import com.moneyplanner.data.sms.SmsScanResult
 import com.moneyplanner.data.sms.SmsScanWindow
 import com.moneyplanner.data.sms.SmsSource
 import com.moneyplanner.domain.model.Category
-import com.moneyplanner.domain.model.Expense
-import com.moneyplanner.domain.model.IncomeTransaction
-import com.moneyplanner.domain.model.IncomeType
-import com.moneyplanner.domain.model.PaymentMethod
+import com.moneyplanner.domain.model.IncomeSource
 import com.moneyplanner.domain.nlp.BankSmsParser
+import com.moneyplanner.ui.screens.expenses.ExpenseEditorOptions
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -60,6 +61,9 @@ import javax.inject.Inject
  * duplicate is invisible and quietly makes every balance downstream wrong. The review list
  * is one batch however it was filled, so a message pasted and then scanned, or scanned
  * twice, is offered once.
+ *
+ * Any row can be opened and filled in with everything the app's own expense and income
+ * forms ask for. That changes the row, not the records: saving is still the import.
  */
 @HiltViewModel
 class SmsImportViewModel @Inject constructor(
@@ -70,6 +74,10 @@ class SmsImportViewModel @Inject constructor(
     private val categoryRepository: CategoryRepository,
     private val profileRepository: ProfileRepository,
     private val creditCardRepository: CreditCardRepository,
+    private val peopleRepository: PeopleRepository,
+    private val familyRepository: FamilyRepository,
+    private val vehicleRepository: VehicleRepository,
+    private val entryWriter: SmsEntryWriter,
     private val today: TodayProvider
 ) : ViewModel() {
 
@@ -272,6 +280,9 @@ class SmsImportViewModel @Inject constructor(
         accounts = profileRepository.accounts.first(),
         creditCards = creditCardRepository.all.first(),
         incomeSources = incomeRepository.sources.first(),
+        people = peopleRepository.people.first(),
+        familyMembers = familyRepository.all.first(),
+        vehicles = vehicleRepository.all.first(),
         importedSmsIds = ImportedSmsIds.parse(settingsStore.settings.first().importedSmsIds)
     )
 
@@ -289,9 +300,76 @@ class SmsImportViewModel @Inject constructor(
         _state.update { current ->
             current.copy(
                 rows = current.rows.map { row ->
-                    if (row.key == id) row.copy(suggestedCategoryId = categoryId) else row
+                    if (row.key != id) return@map row
+                    row.copy(
+                        entry = row.entry.copy(
+                            expense = row.entry.expense.copy(categoryId = categoryId)
+                        )
+                    )
                 }
             )
+        }
+    }
+
+    /** Opens a row in the full form, on a copy, so closing the form leaves the row as it was. */
+    fun openEditor(id: Long) {
+        viewModelScope.launch {
+            val context = loadReviewContext()
+            _state.update { current ->
+                val row = current.rows.firstOrNull { it.key == id }
+                if (row == null || current.editor != null || current.isImporting) {
+                    current
+                } else {
+                    current.copy(
+                        editor = SmsEntryEditor(
+                            row = row,
+                            entry = row.entry,
+                            options = context.optionsFor(row.entry),
+                            incomeSources = context.incomeSources
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun changeEntry(change: (SmsEntry) -> SmsEntry) = _state.update { current ->
+        val editor = current.editor ?: return@update current
+        val entry = change(editor.entry)
+        current.copy(
+            editor = editor.copy(
+                entry = entry,
+                // Once something has been pointed out, it stays until it is put right.
+                problems = if (editor.problems.none) editor.problems else entry.problems()
+            )
+        )
+    }
+
+    fun closeEditor() = _state.update { it.copy(editor = null) }
+
+    /** Puts the filled-in entry in the list, or says what it still needs. Saves nothing yet. */
+    fun keepEntry() {
+        val editor = _state.value.editor ?: return
+        val problems = editor.entry.problems()
+        if (!problems.none) {
+            _state.update { it.copy(editor = it.editor?.copy(problems = problems)) }
+            return
+        }
+        viewModelScope.launch {
+            reviewLock.withLock {
+                val context = loadReviewContext()
+                _state.update { current ->
+                    // Already closed by an earlier tap of the same button.
+                    if (current.editor?.row?.key != editor.row.key) return@update current
+                    current.copy(
+                        rows = SmsReviewBuilder.revise(
+                            current.rows, editor.row.key, editor.entry, context
+                        ),
+                        categories = context.categories,
+                        editor = null
+                    )
+                }
+            }
         }
     }
 
@@ -320,7 +398,7 @@ class SmsImportViewModel @Inject constructor(
     }
 
     /**
-     * Saves every ticked row as the record its plan names.
+     * Saves every ticked row as the record its entry describes.
      *
      * Runs to the end even if the screen is closed part way, because the ids of what was
      * saved have to be remembered with it: a half-finished import that forgot them would
@@ -354,7 +432,7 @@ class SmsImportViewModel @Inject constructor(
         var failed = 0
         selected.forEach { row ->
             val ok = try {
-                write(row, fallbackCategoryId)
+                entryWriter.write(row.entry, fallbackCategoryId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -387,91 +465,7 @@ class SmsImportViewModel @Inject constructor(
         return saved.size
     }
 
-    private suspend fun write(row: SmsImportRow, fallbackCategoryId: Long?): Boolean {
-        val parsed = row.candidate.parsed
-        val amount = parsed.amount ?: return false
-        val date = row.date
-
-        when (val plan = row.plan) {
-            is SmsImportPlan.CardSpend -> {
-                val categoryId = row.suggestedCategoryId ?: fallbackCategoryId ?: return false
-                // No account: a card purchase leaves the bank only when the bill is paid.
-                expenseRepository.add(
-                    Expense(
-                        id = 0,
-                        amount = amount,
-                        description = parsed.suggestedDescription(),
-                        categoryId = categoryId,
-                        date = date,
-                        paymentMethod = PaymentMethod.CREDIT_CARD,
-                        accountId = null,
-                        creditCardId = plan.card?.id,
-                        notes = IMPORT_NOTE
-                    )
-                )
-            }
-            is SmsImportPlan.BankDebit -> {
-                val categoryId = row.suggestedCategoryId ?: fallbackCategoryId ?: return false
-                expenseRepository.add(
-                    Expense(
-                        id = 0,
-                        amount = amount,
-                        description = parsed.suggestedDescription(),
-                        categoryId = categoryId,
-                        date = date,
-                        paymentMethod = plan.method,
-                        accountId = plan.account?.id,
-                        notes = IMPORT_NOTE
-                    )
-                )
-            }
-            is SmsImportPlan.CashWithdrawal -> {
-                profileRepository.transfer(
-                    fromAccountId = plan.from.id,
-                    toAccountId = plan.to.id,
-                    amount = amount,
-                    on = date,
-                    notes = "Cash withdrawal, imported from an SMS alert"
-                ) ?: return false
-            }
-            is SmsImportPlan.CardBillPayment -> {
-                // The card as it is now, since the payment is taken off its current figure.
-                val card = creditCardRepository.getById(plan.card.id) ?: return false
-                creditCardRepository.payBill(
-                    card = card,
-                    amount = amount,
-                    paidOn = date,
-                    accountId = plan.account?.id,
-                    notes = IMPORT_NOTE
-                )
-            }
-            is SmsImportPlan.ScheduledIncome -> {
-                // Through the same call as "mark received", so the receipt carries the
-                // income's id and the period it settles, and the forecast stops expecting it.
-                val source = incomeRepository.getSource(plan.source.id) ?: plan.source
-                incomeRepository.markSourceReceived(source, amount, receivedOn = date)
-            }
-            is SmsImportPlan.OtherIncome -> {
-                incomeRepository.addTransaction(
-                    IncomeTransaction(
-                        id = 0,
-                        sourceId = null,
-                        name = parsed.suggestedDescription(),
-                        type = IncomeType.OTHER,
-                        amount = amount,
-                        date = date,
-                        accountId = plan.account?.id,
-                        periodKey = null,
-                        notes = IMPORT_NOTE
-                    )
-                )
-            }
-        }
-        return true
-    }
-
     private companion object {
-        const val IMPORT_NOTE = "Imported from an SMS alert"
         const val PASTED_SENDER = "Pasted"
         val SCAN_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM, h:mm a", Locale.ENGLISH)
 
@@ -479,9 +473,32 @@ class SmsImportViewModel @Inject constructor(
     }
 }
 
+/** One row open in the full form, with everything the form has to choose from. */
+data class SmsEntryEditor(
+    /** The row as it was when it was opened. */
+    val row: SmsImportRow,
+    /** The entry as it is being filled in. */
+    val entry: SmsEntry,
+    val options: ExpenseEditorOptions,
+    val incomeSources: List<IncomeSource>,
+    val problems: SmsEntryProblems = SmsEntryProblems()
+) {
+    /** A transfer needs two accounts and a card bill needs a card, so each is offered with them. */
+    val kinds: List<SmsEntryKind>
+        get() = SmsEntryKind.entries.filter { kind ->
+            when (kind) {
+                SmsEntryKind.EXPENSE, SmsEntryKind.INCOME -> true
+                SmsEntryKind.TRANSFER -> options.accounts.size > 1
+                SmsEntryKind.CARD_BILL -> options.creditCards.isNotEmpty()
+            }
+        }
+}
+
 data class SmsImportState(
     val rows: List<SmsImportRow> = emptyList(),
     val categories: List<Category> = emptyList(),
+    /** Set while a row is open in the full form, which takes the place of the list. */
+    val editor: SmsEntryEditor? = null,
     /** How far back the next scan reads. */
     val period: SmsScanPeriod = SmsScanPeriod.SINCE_LAST_SCAN,
     val lastScanAt: Instant? = null,

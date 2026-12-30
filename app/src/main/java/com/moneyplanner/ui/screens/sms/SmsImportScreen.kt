@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -57,12 +58,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.moneyplanner.core.money.Money
 import com.moneyplanner.core.time.DateUtil
 import com.moneyplanner.data.sms.SmsScanPeriod
 import com.moneyplanner.domain.model.Category
@@ -82,7 +83,8 @@ import kotlinx.coroutines.launch
  * appears when Scan is tapped, never on opening the screen. Pasting sits below it and needs
  * no permission, so somebody who says no still has a way to import, and is told so. Either
  * way the messages land in the same review list, where nothing is saved until the user
- * has seen what each one will become.
+ * has seen what each one will become, and where any of them can be opened and filled in with
+ * every field the app's own expense and income forms have.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,6 +97,8 @@ fun SmsImportScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var pasted by rememberSaveable { mutableStateOf("") }
+    // Kept here rather than in the list, so that filling an entry in comes back to its row.
+    val listState = rememberLazyListState()
 
     val permissionRequest = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -119,6 +123,16 @@ fun SmsImportScreen(
             Manifest.permission.READ_SMS
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) viewModel.scan() else permissionRequest.launch(Manifest.permission.READ_SMS)
+    }
+
+    state.editor?.let { editor ->
+        SmsEntryForm(
+            editor = editor,
+            onChange = viewModel::changeEntry,
+            onDone = viewModel::keepEntry,
+            onClose = viewModel::closeEditor
+        )
+        return
     }
 
     Scaffold(
@@ -171,6 +185,7 @@ fun SmsImportScreen(
         }
     ) { padding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .padding(padding)
                 .fillMaxSize(),
@@ -238,8 +253,10 @@ fun SmsImportScreen(
                 SmsRowCard(
                     row = row,
                     categories = state.categories,
+                    canEdit = !state.isImporting,
                     onToggle = { viewModel.toggle(row.key) },
                     onCategory = { viewModel.setCategory(row.key, it) },
+                    onEdit = { viewModel.openEditor(row.key) },
                     onRemove = { viewModel.remove(row.key) }
                 )
             }
@@ -374,22 +391,20 @@ private fun PasteCard(
 private fun SmsRowCard(
     row: SmsImportRow,
     categories: List<Category>,
+    canEdit: Boolean,
     onToggle: () -> Unit,
     onCategory: (Long) -> Unit,
+    onEdit: () -> Unit,
     onRemove: () -> Unit
 ) {
     val colors = MoneyTheme.colors
-    val parsed = row.candidate.parsed
     var showRaw by remember { mutableStateOf(false) }
 
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = row.isSelected, onCheckedChange = { onToggle() })
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    parsed.suggestedDescription(),
-                    style = MaterialTheme.typography.titleMedium
-                )
+                Text(row.title, style = MaterialTheme.typography.titleMedium)
                 Text(
                     "${DateUtil.formatDayMonth(row.date)} · ${row.candidate.sender}",
                     style = MaterialTheme.typography.bodySmall,
@@ -397,9 +412,14 @@ private fun SmsRowCard(
                 )
             }
             MoneyText(
-                money = parsed.amount ?: Money.ZERO,
+                money = row.amount,
                 style = MaterialTheme.typography.titleMedium,
-                color = if (parsed.isDebit) colors.negative else colors.positive
+                color = when (row.entry.kind) {
+                    SmsEntryKind.EXPENSE, SmsEntryKind.CARD_BILL -> colors.negative
+                    SmsEntryKind.INCOME -> colors.positive
+                    // Still the user's money, only somewhere else.
+                    SmsEntryKind.TRANSFER -> colors.textPrimary
+                }
             )
         }
 
@@ -419,11 +439,20 @@ private fun SmsRowCard(
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
+        if (row.extras.isNotEmpty()) {
+            Text(
+                row.extras.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 22.dp, top = 2.dp)
+            )
+        }
 
         // Says how sure it is rather than a flat "duplicate", because the answer ranges
         // from certain to a hunch and the user is the one deciding.
-        val warning = row.duplicate.label ?: row.plan.caution
-        warning?.let { label ->
+        row.warning?.let { label ->
             Spacer(Modifier.height(8.dp))
             StatusPill(
                 text = label,
@@ -443,7 +472,15 @@ private fun SmsRowCard(
             )
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onEdit,
+            enabled = canEdit,
+            shape = RoundedCornerShape(50),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Edit details")
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
@@ -455,7 +492,7 @@ private fun SmsRowCard(
         }
         if (showRaw) {
             Text(
-                parsed.originalText,
+                row.candidate.parsed.originalText,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -465,7 +502,7 @@ private fun SmsRowCard(
 
 private fun SmsImportPlan.icon(): ImageVector = when (this) {
     is SmsImportPlan.CardSpend, is SmsImportPlan.CardBillPayment -> Icons.Default.CreditCard
-    is SmsImportPlan.CashWithdrawal -> Icons.Default.SwapHoriz
+    is SmsImportPlan.Transfer -> Icons.Default.SwapHoriz
     is SmsImportPlan.BankDebit ->
         if (isCashWithdrawal) Icons.Default.Payments else Icons.Default.AccountBalance
     is SmsImportPlan.ScheduledIncome -> Icons.Default.EventRepeat

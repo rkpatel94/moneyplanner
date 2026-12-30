@@ -134,7 +134,7 @@ class ExpenseEditorViewModel @Inject constructor(
                 options.filterNot { it.accounts.isEmpty() }.first()
                 _form.update { form ->
                     if (form.accountTouched || form.accountId != null) form
-                    else form.copy(accountId = defaultAccountFor(form.paymentMethod))
+                    else form.copy(accountId = options.value.defaultAccountFor(form.paymentMethod))
                 }
             }
         }
@@ -153,39 +153,20 @@ class ExpenseEditorViewModel @Inject constructor(
      * stops, because at that point the user has said something the app should not overrule.
      */
     fun selectPaymentMethod(method: PaymentMethod) = _form.update { form ->
-        val card = if (method == PaymentMethod.CREDIT_CARD) {
-            // One card is the common case, so choosing "credit card" is already the whole
-            // answer. With several, the user picks.
-            form.creditCardId ?: options.value.creditCards.singleOrNull()?.id
-        } else {
-            // The card is cleared when the method changes away from it, so an expense
-            // cannot claim to be on a card it was not paid with.
-            null
-        }
-        if (form.accountTouched) {
-            form.copy(paymentMethod = method, creditCardId = card)
-        } else {
-            form.copy(
-                paymentMethod = method,
-                accountId = defaultAccountFor(method),
-                creditCardId = card
-            )
-        }
+        form.copy(
+            paymentMethod = method,
+            accountId = if (form.accountTouched) {
+                form.accountId
+            } else {
+                options.value.defaultAccountFor(method)
+            },
+            creditCardId = options.value.cardFor(method, form.creditCardId)
+        )
     }
 
     /** Which card a card purchase went on. */
     fun selectCreditCard(id: Long?) = _form.update { it.copy(creditCardId = id) }
 
-    /**
-     * Cash comes out of the cash account, everything else out of the first bank account.
-     * A card purchase touches no account at all until the bill is paid.
-     */
-    private fun defaultAccountFor(method: PaymentMethod): Long? {
-        val accounts = options.value.accounts
-        if (method == PaymentMethod.CREDIT_CARD) return null
-        val wanted = if (method == PaymentMethod.CASH) AccountType.CASH else AccountType.BANK
-        return (accounts.firstOrNull { it.type == wanted } ?: accounts.firstOrNull())?.id
-    }
     fun selectPerson(id: Long?) = _form.update { it.copy(personId = id) }
     fun selectVehicle(id: Long?) = _form.update { it.copy(vehicleId = id) }
     fun selectFamilyMember(id: Long?) = _form.update { it.copy(familyMemberId = id) }
@@ -289,8 +270,7 @@ class ExpenseEditorViewModel @Inject constructor(
                 // a corrected amount has to reach it too or the two will disagree.
                 linkedPaymentSync.syncFromExpense(updated)
             } else {
-                val id = expenseRepository.add(expense)
-                metadataRepository.replaceTags(id, current.tagsText.split(','))
+                metadataRepository.addWithTags(expense, current.tagsText.split(','))
             }
             onSaved()
         }
@@ -363,7 +343,27 @@ data class ExpenseEditorOptions(
     val familyMembers: List<FamilyMember> = emptyList(),
     val accounts: List<Account> = emptyList(),
     val creditCards: List<CreditCard> = emptyList()
-)
+) {
+    /**
+     * Cash comes out of the cash account, everything else out of the first bank account.
+     * A card purchase touches no account at all until the bill is paid.
+     */
+    fun defaultAccountFor(method: PaymentMethod): Long? {
+        if (method == PaymentMethod.CREDIT_CARD) return null
+        val wanted = if (method == PaymentMethod.CASH) AccountType.CASH else AccountType.BANK
+        return (accounts.firstOrNull { it.type == wanted } ?: accounts.firstOrNull())?.id
+    }
+
+    /**
+     * The card a payment by [method] went on.
+     *
+     * One card is the common case, so choosing "credit card" is already the whole answer;
+     * with several, the user picks. Any other method clears the card, so an expense cannot
+     * claim to be on a card it was not paid with.
+     */
+    fun cardFor(method: PaymentMethod, current: Long?): Long? =
+        if (method == PaymentMethod.CREDIT_CARD) current ?: creditCards.singleOrNull()?.id else null
+}
 
 /**
  * Renders an amount back into the plain text an amount field expects.

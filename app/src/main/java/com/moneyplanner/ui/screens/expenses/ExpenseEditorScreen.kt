@@ -67,6 +67,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -112,6 +113,7 @@ import com.moneyplanner.core.money.Money
 import com.moneyplanner.core.time.DateUtil
 import com.moneyplanner.domain.model.ExpenseLinkType
 import com.moneyplanner.domain.model.PaymentMethod
+import com.moneyplanner.domain.model.Person
 import com.moneyplanner.ui.components.ConfirmDialog
 import com.moneyplanner.ui.components.DropdownField
 import com.moneyplanner.ui.components.InitialsAvatar
@@ -217,57 +219,43 @@ fun ExpenseEditorScreen(
             )
         },
         bottomBar = {
-            // Anchored so the keypad and the primary action never scroll out of the thumb
-            // zone, and lifted above the system keyboard when a text field is in use.
-            val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .softShadow(shape, elevation = 8.dp)
-                    .background(colors.card, shape)
-                    .navigationBarsPadding()
-                    .imePadding()
+            AmountEntryBar(
+                amountText = form.amountText,
+                keypadUp = keypadUp,
+                onAmountChange = viewModel::updateAmount
             ) {
-                if (keypadUp) {
-                    AmountKeypad(
-                        onKey = { key -> viewModel.updateAmount(typedAmountAfter(form.amountText, key)) },
-                        onBackspace = { viewModel.updateAmount(form.amountText.dropLast(1)) }
+                PrimaryActionButton(
+                    // The figure rides on the button, in the second before it is saved,
+                    // which is when a mistyped digit is easiest to catch.
+                    text = buildString {
+                        append(if (form.isEditing) "Save changes" else "Save expense")
+                        form.parsedAmount?.let {
+                            append(" · ")
+                            append(IndianFormat.format(it))
+                        }
+                    },
+                    onClick = { viewModel.save(onBack) },
+                    enabled = form.canSave,
+                    trailingIcon = Icons.AutoMirrored.Filled.ArrowForward
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.CloudOff,
+                        contentDescription = null,
+                        tint = colors.positive,
+                        modifier = Modifier.size(14.dp)
                     )
-                }
-                Column(modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp)) {
-                    PrimaryActionButton(
-                        // The figure rides on the button, in the second before it is saved,
-                        // which is when a mistyped digit is easiest to catch.
-                        text = buildString {
-                            append(if (form.isEditing) "Save changes" else "Save expense")
-                            form.parsedAmount?.let {
-                                append(" · ")
-                                append(IndianFormat.format(it))
-                            }
-                        },
-                        onClick = { viewModel.save(onBack) },
-                        enabled = form.canSave,
-                        trailingIcon = Icons.AutoMirrored.Filled.ArrowForward
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "Saved offline on this phone · Nothing is uploaded",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textTertiary
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Default.CloudOff,
-                            contentDescription = null,
-                            tint = colors.positive,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "Saved offline on this phone · Nothing is uploaded",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.textTertiary
-                        )
-                    }
                 }
             }
         }
@@ -329,42 +317,11 @@ fun ExpenseEditorScreen(
                 onSelectCard = viewModel::selectCreditCard
             )
 
-            if (options.people.isNotEmpty()) {
-                SectionCard(title = "Person involved") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        options.people.take(4).forEach { person ->
-                            val selected = form.personId == person.id
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.clickable {
-                                    viewModel.selectPerson(if (selected) null else person.id)
-                                }
-                            ) {
-                                Box {
-                                    InitialsAvatar(person.name, size = 44.dp)
-                                    if (selected) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .border(2.dp, colors.accent, CircleShape)
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    person.name.take(8),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) colors.textPrimary else colors.textSecondary
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            PersonPicker(
+                people = options.people,
+                selected = form.personId,
+                onSelect = viewModel::selectPerson
+            )
 
             Text(
                 if (showMore) "Fewer details" else "More details",
@@ -377,47 +334,17 @@ fun ExpenseEditorScreen(
 
             if (showMore) {
                 SectionCard {
-                    if (options.familyMembers.isNotEmpty()) {
-                        DropdownField(
-                            value = form.familyMemberId,
-                            options = listOf<Long?>(null) + options.familyMembers.map { it.id },
-                            onSelect = viewModel::selectFamilyMember,
-                            label = "Spent on",
-                            optionLabel = { id ->
-                                if (id == null) "Not specified"
-                                else options.familyMembers.first { it.id == id }.name
-                            }
-                        )
-                        Spacer(Modifier.height(12.dp))
-                    }
-                    if (options.vehicles.isNotEmpty()) {
-                        DropdownField(
-                            value = form.vehicleId,
-                            options = listOf<Long?>(null) + options.vehicles.map { it.id },
-                            onSelect = viewModel::selectVehicle,
-                            label = "Vehicle",
-                            optionLabel = { id ->
-                                if (id == null) "Not related to a vehicle"
-                                else options.vehicles.first { it.id == id }.name
-                            }
-                        )
-                        Spacer(Modifier.height(12.dp))
-                    }
-                    LabelledTextField(
-                        value = form.notes,
-                        onValueChange = viewModel::updateNotes,
-                        label = "Notes",
-                        singleLine = false,
-                        imeAction = ImeAction.Done,
-                        modifier = hideKeypadOnFocus
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    LabelledTextField(
-                        value = form.tagsText,
-                        onValueChange = viewModel::updateTags,
-                        label = "Tags (separate with commas)",
-                        imeAction = ImeAction.Done,
-                        modifier = hideKeypadOnFocus
+                    ExpenseExtraFields(
+                        options = options,
+                        familyMemberId = form.familyMemberId,
+                        vehicleId = form.vehicleId,
+                        notes = form.notes,
+                        tagsText = form.tagsText,
+                        onSelectFamilyMember = viewModel::selectFamilyMember,
+                        onSelectVehicle = viewModel::selectVehicle,
+                        onNotesChange = viewModel::updateNotes,
+                        onTagsChange = viewModel::updateTags,
+                        fieldModifier = hideKeypadOnFocus
                     )
                     if (form.isEditing) {
                         Spacer(Modifier.height(16.dp))
@@ -562,7 +489,7 @@ private fun EditorTopBar(
  * the keypad back; a marigold caret blinks while the keypad is writing into it.
  */
 @Composable
-private fun AmountHeroCard(
+internal fun AmountHeroCard(
     typed: String,
     parsed: Money?,
     error: String?,
@@ -656,6 +583,40 @@ private fun AmountHeroCard(
     }
 }
 
+/**
+ * The bar pinned under an entry form: the keypad while the amount is being typed, then the
+ * form's own [action]. It is anchored so neither scrolls out of the thumb zone, and lifted
+ * above the system keyboard when a text field is in use.
+ */
+@Composable
+internal fun AmountEntryBar(
+    amountText: String,
+    keypadUp: Boolean,
+    onAmountChange: (String) -> Unit,
+    action: @Composable ColumnScope.() -> Unit
+) {
+    val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .softShadow(shape, elevation = 8.dp)
+            .background(MoneyTheme.colors.card, shape)
+            .navigationBarsPadding()
+            .imePadding()
+    ) {
+        if (keypadUp) {
+            AmountKeypad(
+                onKey = { key -> onAmountChange(typedAmountAfter(amountText, key)) },
+                onBackspace = { onAmountChange(amountText.dropLast(1)) }
+            )
+        }
+        Column(
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp),
+            content = action
+        )
+    }
+}
+
 /** The app's own number pad: digits, a decimal point and a delete key, each a soft well. */
 @Composable
 private fun AmountKeypad(onKey: (Char) -> Unit, onBackspace: () -> Unit) {
@@ -715,10 +676,11 @@ private const val BACKSPACE = '\b'
 
 /** What the money was for, in a soft well rather than a boxed field. */
 @Composable
-private fun DescriptionField(
+internal fun DescriptionField(
     value: String,
     onValueChange: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    placeholder: String = "What was it for?"
 ) {
     val colors = MoneyTheme.colors
     BasicTextField(
@@ -752,7 +714,7 @@ private fun DescriptionField(
                 Box(modifier = Modifier.weight(1f)) {
                     if (value.isEmpty()) {
                         Text(
-                            "What was it for?",
+                            placeholder,
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.textTertiary
                         )
@@ -766,7 +728,11 @@ private fun DescriptionField(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DateCard(date: LocalDate, onDateChange: (LocalDate) -> Unit) {
+internal fun DateCard(
+    date: LocalDate,
+    onDateChange: (LocalDate) -> Unit,
+    caption: String = "EXPENSE DATE"
+) {
     val colors = MoneyTheme.colors
     var picking by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(20.dp)
@@ -790,7 +756,7 @@ private fun DateCard(date: LocalDate, onDateChange: (LocalDate) -> Unit) {
         )
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text("EXPENSE DATE", style = PillLabelStyle, color = colors.textTertiary)
+            Text(caption, style = PillLabelStyle, color = colors.textTertiary)
             Text(
                 DateUtil.formatWeekdayDate(date),
                 style = MaterialTheme.typography.titleSmall,
@@ -829,7 +795,7 @@ private fun DateCard(date: LocalDate, onDateChange: (LocalDate) -> Unit) {
  * rows show twice as many choices at once without the list taking over the screen.
  */
 @Composable
-private fun CategoryPicker(
+internal fun CategoryPicker(
     categories: List<Category>,
     selected: Long?,
     onSelect: (Long) -> Unit,
@@ -906,7 +872,7 @@ private fun CategoryPicker(
  * balance does not move today.
  */
 @Composable
-private fun PaymentCard(
+internal fun PaymentCard(
     method: PaymentMethod,
     accountId: Long?,
     creditCardId: Long?,
@@ -979,6 +945,113 @@ private fun PaymentCard(
                 )
             }
         }
+    }
+}
+
+/** Who an expense was shared with or paid for. Tapping the chosen person takes them off again. */
+@Composable
+internal fun PersonPicker(people: List<Person>, selected: Long?, onSelect: (Long?) -> Unit) {
+    if (people.isEmpty()) return
+    val colors = MoneyTheme.colors
+
+    SectionCard(title = "Person involved") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            people.forEach { person ->
+                val chosen = person.id == selected
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.selectable(selected = chosen) {
+                        onSelect(if (chosen) null else person.id)
+                    }
+                ) {
+                    Box {
+                        InitialsAvatar(person.name, size = 44.dp)
+                        if (chosen) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .border(2.dp, colors.accent, CircleShape)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        person.name.take(8),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (chosen) colors.textPrimary else colors.textSecondary
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The optional rest of an expense: which family member and vehicle it was for, a note and
+ * tags. A member or vehicle put away since is still named as chosen, rather than looked up
+ * in a list it has left.
+ */
+@Composable
+internal fun ExpenseExtraFields(
+    options: ExpenseEditorOptions,
+    familyMemberId: Long?,
+    vehicleId: Long?,
+    notes: String,
+    tagsText: String,
+    onSelectFamilyMember: (Long?) -> Unit,
+    onSelectVehicle: (Long?) -> Unit,
+    onNotesChange: (String) -> Unit,
+    onTagsChange: (String) -> Unit,
+    fieldModifier: Modifier = Modifier
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (options.familyMembers.isNotEmpty()) {
+            DropdownField(
+                value = familyMemberId,
+                options = listOf<Long?>(null) + options.familyMembers.map { it.id },
+                onSelect = onSelectFamilyMember,
+                label = "Spent on",
+                placeholder = "Not specified",
+                optionLabel = { id ->
+                    if (id == null) "Not specified"
+                    else options.familyMembers.firstOrNull { it.id == id }?.name ?: "No longer listed"
+                }
+            )
+        }
+        if (options.vehicles.isNotEmpty()) {
+            DropdownField(
+                value = vehicleId,
+                options = listOf<Long?>(null) + options.vehicles.map { it.id },
+                onSelect = onSelectVehicle,
+                label = "Vehicle",
+                placeholder = "Not related to a vehicle",
+                optionLabel = { id ->
+                    if (id == null) "Not related to a vehicle"
+                    else options.vehicles.firstOrNull { it.id == id }?.name ?: "No longer listed"
+                }
+            )
+        }
+        LabelledTextField(
+            value = notes,
+            onValueChange = onNotesChange,
+            label = "Notes",
+            singleLine = false,
+            imeAction = ImeAction.Done,
+            modifier = fieldModifier
+        )
+        LabelledTextField(
+            value = tagsText,
+            onValueChange = onTagsChange,
+            label = "Tags (separate with commas)",
+            imeAction = ImeAction.Done,
+            modifier = fieldModifier
+        )
     }
 }
 

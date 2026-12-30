@@ -285,6 +285,16 @@ a tenth of its amount and five days of its due date — is recorded as that inco
 stamped with the month it settles, so the forecast stops expecting it. The row says which
 before anything is saved: "Card ••1234", "Cash withdrawal → Cash", "Salary for November".
 
+**Every entry can be filled in.** **Edit details** on a row opens it with everything the
+app's own forms ask for, already filled in from the message. An expense has its amount,
+description, date, category, payment method, account or card, the person involved, who it was
+spent on, vehicle, notes and tags. Income has its amount, name, date, type, the regular income
+it is part of, the account it was paid into and notes. The form also changes what the message
+is recorded as — expense, income, transfer or card bill — which is how a bill for a card the
+app could not match is put on the right one. The fields are the same components Add expense
+and Record money received use, so the two cannot drift apart. **Done** puts the entry back in
+the list, which then shows what was added; it is saved with the others, by Import.
+
 Nothing imports automatically. Every candidate is reviewed, the raw message sits one tap
 away under each row, and anything that looks like something already recorded — an expense,
 income, a transfer or a card payment — arrives flagged and unticked: a duplicate is worse
@@ -685,10 +695,11 @@ reconciliation adjustment.
 
 ## Tests
 
-647 JVM unit tests, all passing, covering every calculator plus the voice parser,
-the bank SMS parser and the inbox import rules, the assistant, budgets, runway, prepayment,
-insights, card bill timing, unlinked records, the transactions passbook and its summary,
-the delete-history spans, the CSV reader and the reminder schedule:
+698 JVM unit tests, all passing, covering every calculator plus the voice parser,
+the bank SMS parser, the inbox import rules and the details an SMS entry can be given, the
+assistant, budgets, runway, prepayment, insights, card bill timing, unlinked records, the
+transactions passbook and its summary, the delete-history spans, the CSV reader and the
+reminder schedule:
 
 ```bash
 ./gradlew testDebugUnitTest
@@ -704,14 +715,14 @@ Two worked examples from the product brief are encoded as tests and reproduce ex
 the September cash flow (₹19,000 remaining) and the emergency fund shortfall
 (₹1,80,000 target, ₹70,000 saved, ₹1,10,000 to go).
 
-`app/src/androidTest` holds 30 instrumentation tests: database integrity (cascade deletes,
+`app/src/androidTest` holds 37 instrumentation tests: database integrity (cascade deletes,
 restrict constraints, restore ordering), per-period payment undo, payments that always come
 off the balance and cannot be recorded twice, settling an existing expense as a bill payment,
 backups written and restored through the real writer, reader and database (budgets, bills,
 ledger entries, tags already on the device, older files), deleting a span of history (each
-record with its other half, nothing outside the span, setup and corrections kept), and
-replaying real databases through every migration up to version 7. All 30 pass on an API 37
-emulator:
+record with its other half, nothing outside the span, setup and corrections kept), entries
+made from bank messages saved with every field they were given, and replaying real databases
+through every migration up to version 7. All 37 pass on an API 37 emulator:
 
 ```bash
 ./gradlew connectedDebugAndroidTest

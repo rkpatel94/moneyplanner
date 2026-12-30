@@ -1,18 +1,38 @@
 package com.moneyplanner.data.repo
 
+import androidx.room.withTransaction
+import com.moneyplanner.data.db.AppDatabase
 import com.moneyplanner.data.db.dao.ExpenseMetadataDao
 import com.moneyplanner.data.db.entity.ExpenseAttachmentEntity
 import com.moneyplanner.data.db.entity.ExpenseTagEntity
 import com.moneyplanner.data.db.entity.TagEntity
+import com.moneyplanner.domain.model.Expense
 import kotlinx.coroutines.flow.Flow
 import java.time.LocalDate
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class ExpenseMetadataRepository @Inject constructor(private val dao: ExpenseMetadataDao) {
+class ExpenseMetadataRepository @Inject constructor(
+    private val dao: ExpenseMetadataDao,
+    private val expenses: ExpenseRepository,
+    private val database: AppDatabase
+) {
     fun attachments(expenseId: Long): Flow<List<ExpenseAttachmentEntity>> = dao.observeAttachments(expenseId)
     suspend fun tagsForExpense(expenseId: Long): List<String> = dao.tagNamesForExpense(expenseId)
+
+    /**
+     * Records a new expense with its tags, both or neither.
+     *
+     * An expense stored without its tags would report a failure it had only half had, and
+     * whoever tried again would record the same money twice.
+     */
+    suspend fun addWithTags(expense: Expense, rawNames: Collection<String>): Long =
+        database.withTransaction {
+            val id = expenses.add(expense)
+            replaceTags(id, rawNames)
+            id
+        }
 
     suspend fun replaceTags(expenseId: Long, rawNames: Collection<String>) {
         val names = rawNames.asSequence().map { it.trim().replace(Regex("\\s+"), " ") }

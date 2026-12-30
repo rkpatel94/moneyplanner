@@ -172,10 +172,19 @@ class SmsImportPlannerTest {
     @Test
     fun `an atm withdrawal moves money from the bank to cash`() {
         val plan = planFor("Rs.5000 withdrawn from A/c XX1234 at HDFC ATM on 15-11-26. Avl Bal Rs.20000")
-        assertEquals(SmsImportPlan.CashWithdrawal(from = bank, to = cash), plan)
+        assertEquals(SmsImportPlan.Transfer(from = bank, to = cash), plan)
         assertEquals("Cash withdrawal → Cash", plan.summary(date("2026-11-15")))
         // A transfer is not spending, so there is no category to pick.
         assertEquals(false, plan.writesExpense)
+    }
+
+    @Test
+    fun `a transfer between two banks names both`() {
+        val savings = bank.copy(id = 9, name = "ICICI Salary")
+        assertEquals(
+            "HDFC Savings → ICICI Salary",
+            SmsImportPlan.Transfer(from = bank, to = savings).summary(date("2026-11-15"))
+        )
     }
 
     @Test

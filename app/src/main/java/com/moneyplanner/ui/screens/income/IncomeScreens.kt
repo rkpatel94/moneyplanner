@@ -45,7 +45,9 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.moneyplanner.core.time.DateUtil
+import com.moneyplanner.domain.model.Account
 import com.moneyplanner.domain.model.Frequency
+import com.moneyplanner.domain.model.IncomeSource
 import com.moneyplanner.domain.model.IncomeType
 import com.moneyplanner.ui.components.AmountField
 import com.moneyplanner.ui.components.ChipSelector
@@ -281,13 +283,7 @@ fun IncomeSourceEditorScreen(
                 errorMessage = form.amountError
             )
 
-            ChipSelector(
-                label = "Type",
-                options = IncomeType.entries,
-                selected = form.type,
-                onSelect = viewModel::updateType,
-                optionLabel = { it.label }
-            )
+            IncomeTypeField(type = form.type, onSelect = viewModel::updateType)
 
             DropdownField(
                 value = form.frequency,
@@ -318,15 +314,11 @@ fun IncomeSourceEditorScreen(
                 defaultWhenEnabled = form.startDate.plusYears(1)
             )
 
-            if (accounts.isNotEmpty()) {
-                DropdownField(
-                    value = form.accountId,
-                    options = accounts.map { it.id },
-                    onSelect = viewModel::updateAccount,
-                    label = "Paid into",
-                    optionLabel = { id -> accounts.first { it.id == id }.name }
-                )
-            }
+            PaidIntoField(
+                accounts = accounts,
+                accountId = form.accountId,
+                onSelect = viewModel::updateAccount
+            )
 
             LabelledTextField(
                 value = form.incrementText,
@@ -425,46 +417,21 @@ fun IncomeReceiptScreen(
                 label = "What was it?"
             )
 
-            ChipSelector(
-                label = "Type",
-                options = IncomeType.entries,
-                selected = form.type,
-                onSelect = viewModel::updateType,
-                optionLabel = { it.label }
-            )
+            IncomeTypeField(type = form.type, onSelect = viewModel::updateType)
 
             DateField(date = form.date, onDateChange = viewModel::updateDate)
 
-            if (sources.isNotEmpty()) {
-                DropdownField(
-                    value = form.sourceId,
-                    options = listOf<Long?>(null) + sources.map { it.id },
-                    onSelect = viewModel::updateSource,
-                    label = "Part of a regular income?",
-                    optionLabel = { id ->
-                        if (id == null) "One-off receipt"
-                        else sources.first { it.id == id }.name
-                    }
-                )
-                if (form.sourceId != null) {
-                    Text(
-                        "Linking this tells the forecast that this income has already " +
-                            "arrived, so it will not be expected again this month.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+            RegularIncomeField(
+                sources = sources,
+                sourceId = form.sourceId,
+                onSelect = viewModel::updateSource
+            )
 
-            if (accounts.isNotEmpty()) {
-                DropdownField(
-                    value = form.accountId,
-                    options = accounts.map { it.id },
-                    onSelect = viewModel::updateAccount,
-                    label = "Paid into",
-                    optionLabel = { id -> accounts.first { it.id == id }.name }
-                )
-            }
+            PaidIntoField(
+                accounts = accounts,
+                accountId = form.accountId,
+                onSelect = viewModel::updateAccount
+            )
 
             LabelledTextField(
                 value = form.notes,
@@ -492,4 +459,68 @@ fun IncomeReceiptScreen(
             onDismiss = { showDelete = false }
         )
     }
+}
+
+// ---- Fields shared with entries made from bank messages ---------------------------------
+
+@Composable
+internal fun IncomeTypeField(type: IncomeType, onSelect: (IncomeType) -> Unit) {
+    ChipSelector(
+        label = "Type",
+        options = IncomeType.entries,
+        selected = type,
+        onSelect = onSelect,
+        optionLabel = { it.label }
+    )
+}
+
+/** Which regular income a receipt settles, if any, and what linking it does to the forecast. */
+@Composable
+internal fun RegularIncomeField(
+    sources: List<IncomeSource>,
+    sourceId: Long?,
+    onSelect: (Long?) -> Unit
+) {
+    if (sources.isEmpty()) return
+    DropdownField(
+        value = sourceId,
+        options = listOf<Long?>(null) + sources.map { it.id },
+        onSelect = onSelect,
+        label = "Part of a regular income?",
+        placeholder = "One-off receipt",
+        optionLabel = { id ->
+            if (id == null) "One-off receipt"
+            else sources.firstOrNull { it.id == id }?.name ?: "An income you have deleted"
+        }
+    )
+    if (sourceId != null) {
+        Text(
+            "Linking this tells the forecast that this income has already " +
+                "arrived, so it will not be expected again this month.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/**
+ * The account the money landed in. An account closed since is not among [accounts], so it
+ * is named as such rather than looked up in a list it has left.
+ */
+@Composable
+internal fun PaidIntoField(
+    accounts: List<Account>,
+    accountId: Long?,
+    onSelect: (Long) -> Unit
+) {
+    if (accounts.isEmpty()) return
+    DropdownField(
+        value = accountId,
+        options = accounts.map { it.id },
+        onSelect = onSelect,
+        label = "Paid into",
+        optionLabel = { id ->
+            accounts.firstOrNull { it.id == id }?.name ?: "An account you have closed"
+        }
+    )
 }

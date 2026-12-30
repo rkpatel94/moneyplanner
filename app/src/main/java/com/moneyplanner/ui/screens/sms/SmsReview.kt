@@ -11,12 +11,16 @@ import com.moneyplanner.domain.model.Category
 import com.moneyplanner.domain.model.CreditCard
 import com.moneyplanner.domain.model.CreditCardPayment
 import com.moneyplanner.domain.model.Expense
+import com.moneyplanner.domain.model.FamilyMember
 import com.moneyplanner.domain.model.IncomeSource
 import com.moneyplanner.domain.model.IncomeTransaction
 import com.moneyplanner.domain.model.PaymentMethod
+import com.moneyplanner.domain.model.Person
+import com.moneyplanner.domain.model.Vehicle
 import com.moneyplanner.domain.nlp.DuplicateVerdict
 import com.moneyplanner.domain.nlp.ParsedSms
 import com.moneyplanner.domain.nlp.SmsDuplicateDetector
+import com.moneyplanner.ui.screens.expenses.ExpenseEditorOptions
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.TextStyle
@@ -58,14 +62,18 @@ sealed interface SmsImportPlan {
         override val writesExpense: Boolean get() = true
     }
 
-    /** Cash taken out at an ATM: a move between two of the user's own accounts. */
-    data class CashWithdrawal(val from: Account, val to: Account) : SmsImportPlan
+    /** A move between two of the user's own accounts, such as cash taken out at an ATM. */
+    data class Transfer(val from: Account, val to: Account) : SmsImportPlan
 
     /** A credit card bill paid from the bank, which lowers what is owed on the card. */
     data class CardBillPayment(val card: CreditCard, val account: Account?) : SmsImportPlan
 
     /** A regular income arriving for the period the forecast was expecting it. */
-    data class ScheduledIncome(val source: IncomeSource, val period: YearMonth) : SmsImportPlan
+    data class ScheduledIncome(
+        val source: IncomeSource,
+        val period: YearMonth,
+        override val caution: String? = null
+    ) : SmsImportPlan
 
     /** Any other money in, to the default bank account. */
     data class OtherIncome(
@@ -79,13 +87,16 @@ fun SmsImportPlan.summary(on: LocalDate): String = when (this) {
     is SmsImportPlan.CardSpend -> when {
         card != null -> cardLabel(card, tail)
         tail != null -> "Credit card ••$tail, not one you have added"
-        else -> "Credit card, not one you have added"
+        else -> "Credit card, card not specified"
     }
     is SmsImportPlan.BankDebit -> {
         val what = if (isCashWithdrawal) "Cash withdrawal" else method.label
         account?.let { "$what from ${it.name}" } ?: "$what, no account set"
     }
-    is SmsImportPlan.CashWithdrawal -> "Cash withdrawal → ${to.name}"
+    is SmsImportPlan.Transfer -> {
+        val isWithdrawal = to.type == AccountType.CASH && from.type != AccountType.CASH
+        "${if (isWithdrawal) "Cash withdrawal" else from.name} → ${to.name}"
+    }
     is SmsImportPlan.CardBillPayment -> {
         val bill = "Bill for ${cardLabel(card, null)}"
         account?.let { "$bill, paid from ${it.name}" } ?: bill
@@ -122,6 +133,9 @@ data class SmsReviewContext(
     val accounts: List<Account> = emptyList(),
     val creditCards: List<CreditCard> = emptyList(),
     val incomeSources: List<IncomeSource> = emptyList(),
+    val people: List<Person> = emptyList(),
+    val familyMembers: List<FamilyMember> = emptyList(),
+    val vehicles: List<Vehicle> = emptyList(),
     /** Inbox ids of messages an earlier scan already imported. */
     val importedSmsIds: Set<Long> = emptySet()
 ) {
@@ -131,6 +145,31 @@ data class SmsReviewContext(
 
     val cashAccount: Account?
         get() = accounts.firstOrNull { it.type == AccountType.CASH && !it.isArchived }
+
+    fun account(id: Long?): Account? = accounts.firstOrNull { it.id == id }
+
+    fun card(id: Long?): CreditCard? = creditCards.firstOrNull { it.id == id }
+
+    /** What an entry's form has to choose from, the same as the app's own expense form. */
+    val options: ExpenseEditorOptions
+        get() = ExpenseEditorOptions(
+            categories = categories,
+            people = people,
+            vehicles = vehicles,
+            familyMembers = familyMembers,
+            accounts = accounts,
+            creditCards = creditCards.filter { it.isActive }
+        )
+
+    /**
+     * [options] with the card [entry] is already on. A message can name a card the user no
+     * longer uses, and a form that did not list it would show the entry on no card.
+     */
+    fun optionsFor(entry: SmsEntry): ExpenseEditorOptions = options.copy(
+        creditCards = creditCards.filter {
+            it.isActive || it.id == entry.expense.creditCardId || it.id == entry.cardBill.cardId
+        }
+    )
 }
 
 /**
@@ -169,10 +208,8 @@ object SmsImportPlanner {
             return if (card != null) {
                 SmsImportPlan.CardBillPayment(card, bank)
             } else {
-                // The digits in a bill payment are the credit card's, not a debit card's,
-                // so they say nothing about how the money left the account.
                 SmsImportPlan.BankDebit(
-                    method = if (parsed.isUpi) PaymentMethod.UPI else PaymentMethod.BANK_TRANSFER,
+                    method = methodFor(parsed),
                     account = bank,
                     caution = "Looks like a credit card bill. Record it as a payment on the " +
                         "card instead, so it is not counted as spending twice."
@@ -188,13 +225,9 @@ object SmsImportPlanner {
         if (parsed.isAtmWithdrawal) {
             val cash = context.cashAccount
             return if (bank != null && cash != null && bank.id != cash.id) {
-                SmsImportPlan.CashWithdrawal(from = bank, to = cash)
+                SmsImportPlan.Transfer(from = bank, to = cash)
             } else {
-                SmsImportPlan.BankDebit(
-                    method = if (parsed.isUpi) PaymentMethod.UPI else PaymentMethod.DEBIT_CARD,
-                    account = bank,
-                    isCashWithdrawal = true
-                )
+                SmsImportPlan.BankDebit(methodFor(parsed), bank, isCashWithdrawal = true)
             }
         }
 
@@ -246,6 +279,10 @@ object SmsImportPlanner {
     /** How the money left, as the message describes it. */
     fun methodFor(parsed: ParsedSms): PaymentMethod = when {
         parsed.isUpi -> PaymentMethod.UPI
+        // The digits in a bill payment are the credit card's, not a debit card's, so they
+        // say nothing about how the money left the account.
+        parsed.isCardBillPayment -> PaymentMethod.BANK_TRANSFER
+        parsed.isAtmWithdrawal -> PaymentMethod.DEBIT_CARD
         parsed.isDebitCard || parsed.cardTail != null -> PaymentMethod.DEBIT_CARD
         parsed.isAutoDebit -> PaymentMethod.AUTO_DEBIT
         else -> PaymentMethod.BANK_TRANSFER
@@ -266,6 +303,21 @@ object SmsImportPlanner {
         // Stamping a second receipt on a period already received would leave the forecast
         // counting one salary twice, so the credit is offered as plain income instead, and
         // left unticked for the user to decide whether it really is something extra.
+        val caution = alreadyReceived(source, period, on, receipts)
+        return if (caution != null) {
+            SmsImportPlan.OtherIncome(bank, caution)
+        } else {
+            SmsImportPlan.ScheduledIncome(source, period)
+        }
+    }
+
+    /** Says so when [period] already has every receipt [source] was due in it, or else null. */
+    fun alreadyReceived(
+        source: IncomeSource,
+        period: YearMonth,
+        on: LocalDate,
+        receipts: Map<SourcePeriod, Int>
+    ): String? {
         val expected = RecurrenceCalculator.occurrencesIn(
             month = period,
             start = source.startDate,
@@ -273,13 +325,12 @@ object SmsImportPlanner {
             dayOfMonth = source.dayOfMonth,
             frequency = source.frequency
         ).size.coerceAtLeast(1)
-        if ((receipts[SourcePeriod(source.id, period)] ?: 0) >= expected) {
-            return SmsImportPlan.OtherIncome(
-                account = bank,
-                caution = "${source.name} for ${monthLabel(period, on)} is already marked received"
-            )
+        val received = receipts[SourcePeriod(source.id, period)] ?: 0
+        return if (received >= expected) {
+            "${source.name} for ${monthLabel(period, on)} is already marked received"
+        } else {
+            null
         }
-        return SmsImportPlan.ScheduledIncome(source, period)
     }
 
     /**
@@ -332,19 +383,35 @@ object SmsImportPlanner {
             .eachCount()
 }
 
+/** The day a message says the money moved, or the day it arrived when it does not say. */
+internal val SmsCandidate.movedOn: LocalDate get() = parsed.date ?: receivedOn
+
 /** One message waiting for the user's decision. */
 data class SmsImportRow(
     val candidate: SmsCandidate,
+    /** What will be saved: read from the message, then changed as the user sees fit. */
+    val entry: SmsEntry,
+    /** The record [entry] makes as it stands. */
     val plan: SmsImportPlan,
-    val suggestedCategoryId: Long?,
     /** How sure the app is that this is something already recorded. */
     val duplicate: DuplicateVerdict,
-    val isSelected: Boolean
+    val isSelected: Boolean,
+    /** Details the user filled in that the plan's summary does not mention. */
+    val extras: List<String> = emptyList()
 ) {
     val key: Long get() = candidate.smsId
-    val amount: Money get() = candidate.parsed.amount ?: Money.ZERO
-    val date: LocalDate get() = candidate.parsed.date ?: candidate.receivedOn
+    val amount: Money get() = entry.amount ?: Money.ZERO
+    val date: LocalDate get() = entry.date
+    val suggestedCategoryId: Long? get() = entry.expense.categoryId.takeIf { plan.writesExpense }
     val isDuplicate: Boolean get() = duplicate.isDuplicate
+
+    /** What the row is headed: its own description, or for a move of money the message's. */
+    val title: String
+        get() = entry.description.trim().takeIf { entry.hasDescription && it.isNotEmpty() }
+            ?: candidate.parsed.suggestedDescription()
+
+    /** Why the user should look twice before importing this, when there is a reason. */
+    val warning: String? get() = duplicate.label ?: plan.caution
 }
 
 /**
@@ -382,35 +449,72 @@ object SmsReviewBuilder {
         for (candidate in incoming) {
             val parsed = candidate.parsed
             if (!parsed.isTransaction) continue
-            val amount = parsed.amount ?: continue
-            val date = parsed.date ?: candidate.receivedOn
+            val date = candidate.movedOn
 
-            if (rows.any { it.isSameMessageAs(candidate, date) }) {
+            if (rows.any { it.candidate.isSameMessageAs(candidate) }) {
                 repeats++
                 continue
             }
 
             val plan = SmsImportPlanner.plan(parsed, date, context, receipts)
-            val verdict = verdictFor(candidate, plan, amount, date, rows, context)
+            val entry = SmsEntry.from(parsed, date, plan, context)
+            val verdict = verdictFor(candidate, entry, plan, rows, context)
             if (verdict == DuplicateVerdict.AlreadyImported) alreadyImported++
 
             val row = SmsImportRow(
                 candidate = candidate,
+                entry = entry,
                 plan = plan,
-                suggestedCategoryId = if (plan.writesExpense) {
-                    suggestCategory(parsed, context.categories)
-                } else {
-                    null
-                },
                 duplicate = verdict,
                 // Only something with no sign of being a duplicate is ready to go.
-                isSelected = !verdict.isDuplicate && plan.caution == null
+                isSelected = !verdict.isDuplicate && plan.caution == null,
+                extras = entry.extras(context)
             )
             row.claimPeriod(receipts)
             rows += row
             added++
         }
         return Result(rows, added, repeats, alreadyImported)
+    }
+
+    /**
+     * The list with one row's entry as the user filled it in.
+     *
+     * The row is judged again on what it now says: the right date can show it was never a
+     * duplicate, and the right amount can show that it is one. A row with nothing against it
+     * is ticked, since filling an entry in is asking for it. A warning the user had already
+     * seen leaves the tick as they left it, and a new one takes it off for them to decide.
+     *
+     * A row that is no longer in the list, or an entry with something missing, changes nothing.
+     */
+    fun revise(
+        rows: List<SmsImportRow>,
+        key: Long,
+        entry: SmsEntry,
+        context: SmsReviewContext
+    ): List<SmsImportRow> {
+        val index = rows.indexOfFirst { it.key == key }
+        val row = rows.getOrNull(index) ?: return rows
+
+        val receipts = SmsImportPlanner.receiptsByPeriod(context.incomeTransactions).toMutableMap()
+        rows.forEach { if (it.key != key) it.claimPeriod(receipts) }
+        val plan = entry.plan(row.candidate.parsed, context, receipts) ?: return rows
+
+        // Compared only with the rows ahead of it, as when it was added: of two messages that
+        // look alike, it is the second that waits for a decision.
+        val verdict = verdictFor(row.candidate, entry, plan, rows.take(index), context)
+        val revised = row.copy(
+            entry = entry,
+            plan = plan,
+            duplicate = verdict,
+            extras = entry.extras(context)
+        )
+        val ticked = when (revised.warning) {
+            null -> true
+            row.warning -> row.isSelected
+            else -> false
+        }
+        return rows.toMutableList().also { it[index] = revised.copy(isSelected = ticked) }
     }
 
     /** A salary row waiting in the list has a claim on its month, like one already recorded. */
@@ -426,30 +530,39 @@ object SmsReviewBuilder {
      * and counterparty is the same message when it came in through the other door — pasted
      * once and scanned once — or when the text is identical, as when a bank delivers one
      * alert twice. Two different alerts that merely look alike stay, flagged for a decision.
+     *
+     * It is the messages that are compared, not the entries made from them, so a message is
+     * still recognised after the user has corrected its amount or its date.
      */
-    private fun SmsImportRow.isSameMessageAs(other: SmsCandidate, otherDate: LocalDate): Boolean {
-        val mine = candidate
-        if (mine.isFromInbox && other.isFromInbox && mine.smsId == other.smsId) return true
+    private fun SmsCandidate.isSameMessageAs(other: SmsCandidate): Boolean {
+        if (isFromInbox && other.isFromInbox && smsId == other.smsId) return true
 
-        val sameTransaction = mine.parsed.amount == other.parsed.amount &&
-            date == otherDate &&
-            mine.parsed.direction == other.parsed.direction &&
-            mine.parsed.merchant.orEmpty().equals(other.parsed.merchant.orEmpty(), ignoreCase = true)
+        val sameTransaction = parsed.amount == other.parsed.amount &&
+            movedOn == other.movedOn &&
+            parsed.direction == other.parsed.direction &&
+            parsed.merchant.orEmpty().equals(other.parsed.merchant.orEmpty(), ignoreCase = true)
         if (!sameTransaction) return false
 
-        return mine.source != other.source ||
-            mine.parsed.originalText.normalisedText() == other.parsed.originalText.normalisedText()
+        return source != other.source ||
+            parsed.originalText.normalisedText() == other.parsed.originalText.normalisedText()
     }
 
     private fun String.normalisedText(): String =
         trim().replace(Regex("""\s+"""), " ").lowercase()
 
+    /**
+     * How likely it is that the money in [candidate] is already accounted for.
+     *
+     * Two questions, asked of different things. Whether the list holds the same payment
+     * already is asked of the messages, because half a shared bill is still the one payment.
+     * Whether it is already recorded is asked of the entry, because that is what will sit
+     * beside the records.
+     */
     private fun verdictFor(
         candidate: SmsCandidate,
+        entry: SmsEntry,
         plan: SmsImportPlan,
-        amount: Money,
-        date: LocalDate,
-        rows: List<SmsImportRow>,
+        earlierRows: List<SmsImportRow>,
         context: SmsReviewContext
     ): DuplicateVerdict {
         if (candidate.isFromInbox && candidate.smsId in context.importedSmsIds) {
@@ -458,28 +571,35 @@ object SmsReviewBuilder {
 
         // Everything already in the list counts, from this paste or scan and every one
         // before it: the list is what will be imported, so that is the batch.
-        val direction = candidate.parsed.direction
-        val earlier = rows
-            .filter { it.candidate.parsed.direction == direction }
-            .map { it.amount to it.date }
-        val merchant = candidate.parsed.merchant
+        val parsed = candidate.parsed
+        val repeated = SmsDuplicateDetector.check(
+            amount = parsed.amount ?: Money.ZERO,
+            date = candidate.movedOn,
+            merchant = null,
+            existing = emptyList(),
+            earlierInBatch = earlierRows
+                .filter { it.candidate.parsed.direction == parsed.direction }
+                .map { (it.candidate.parsed.amount ?: Money.ZERO) to it.candidate.movedOn }
+        )
 
-        return when (plan) {
+        val amount = entry.amount ?: Money.ZERO
+        val date = entry.date
+        val name = if (entry.descriptionTouched) entry.description else parsed.merchant
+        val recorded = when (plan) {
             is SmsImportPlan.CardSpend, is SmsImportPlan.BankDebit ->
-                SmsDuplicateDetector.check(amount, date, merchant, context.expenses, earlier)
-            is SmsImportPlan.CashWithdrawal -> SmsDuplicateDetector.strongest(
-                SmsDuplicateDetector.check(amount, date, null, context.expenses, earlier),
+                SmsDuplicateDetector.check(amount, date, name, context.expenses)
+            is SmsImportPlan.Transfer -> SmsDuplicateDetector.strongest(
+                SmsDuplicateDetector.check(amount, date, null, context.expenses),
                 SmsDuplicateDetector.checkTransfer(amount, date, context.transfers)
             )
             is SmsImportPlan.CardBillPayment -> SmsDuplicateDetector.strongest(
-                SmsDuplicateDetector.check(amount, date, null, context.expenses, earlier),
+                SmsDuplicateDetector.check(amount, date, null, context.expenses),
                 SmsDuplicateDetector.checkCardPayment(amount, date, context.cardPayments)
             )
             is SmsImportPlan.ScheduledIncome, is SmsImportPlan.OtherIncome ->
-                SmsDuplicateDetector.checkIncome(
-                    amount, date, merchant, context.incomeTransactions, earlier
-                )
+                SmsDuplicateDetector.checkIncome(amount, date, name, context.incomeTransactions)
         }
+        return SmsDuplicateDetector.strongest(repeated, recorded)
     }
 
     /**

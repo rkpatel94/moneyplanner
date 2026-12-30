@@ -5,7 +5,7 @@ import com.moneyplanner.data.db.dao.ExpenseDao
 import com.moneyplanner.data.db.dao.IncomeDao
 import com.moneyplanner.data.mapper.toDomain
 import com.moneyplanner.data.mapper.toEntity
-import com.moneyplanner.domain.calc.RecurrenceCalculator
+import com.moneyplanner.domain.calc.IncomeReceiptPeriod
 import com.moneyplanner.domain.model.Expense
 import com.moneyplanner.domain.model.ExpenseLinkType
 import com.moneyplanner.domain.model.IncomeSource
@@ -67,13 +67,7 @@ class IncomeRepository @Inject constructor(
         receivedOn: LocalDate = today.today(),
         forPeriod: YearMonth? = null
     ): Long {
-        val period = forPeriod ?: RecurrenceCalculator.nearestOccurrence(
-            around = receivedOn,
-            start = source.startDate,
-            end = source.endDate,
-            dayOfMonth = source.dayOfMonth,
-            frequency = source.frequency
-        )?.let { YearMonth.from(it) } ?: YearMonth.from(receivedOn)
+        val period = forPeriod ?: IncomeReceiptPeriod.settledBy(source, receivedOn)
 
         return dao.insertTransaction(
             IncomeTransaction(

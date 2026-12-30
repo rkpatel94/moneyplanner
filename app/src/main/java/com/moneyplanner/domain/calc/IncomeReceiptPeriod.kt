@@ -1,6 +1,7 @@
 package com.moneyplanner.domain.calc
 
 import com.moneyplanner.core.time.periodKey
+import com.moneyplanner.domain.model.IncomeSource
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -22,6 +23,22 @@ import java.time.YearMonth
  * So an existing receipt keeps the stamp it has until the user actually moves it.
  */
 object IncomeReceiptPeriod {
+
+    /**
+     * The month a payment that has just arrived was for: the one with the due date it
+     * landed nearest to, not the month it was credited in. Falls back to its own month when
+     * the schedule has no due date around then.
+     */
+    fun settledBy(source: IncomeSource, receivedOn: LocalDate): YearMonth =
+        YearMonth.from(
+            RecurrenceCalculator.nearestOccurrence(
+                around = receivedOn,
+                start = source.startDate,
+                end = source.endDate,
+                dayOfMonth = source.dayOfMonth,
+                frequency = source.frequency
+            ) ?: receivedOn
+        )
 
     /**
      * @param isNewReceipt true when recording a receipt rather than editing one.
